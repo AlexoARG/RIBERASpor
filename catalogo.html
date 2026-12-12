@@ -399,6 +399,19 @@
         text-transform: uppercase;
         border: 1px solid var(--border);
     }
+    .stock-confirmar {
+        display: inline-block;
+        align-self: flex-start;
+        margin-top: 8px;
+        font-size: 10px;
+        font-weight: 600;
+        letter-spacing: 1px;
+        text-transform: uppercase;
+        color: var(--accent, #c9a45c);
+        border: 1px dashed currentColor;
+        padding: 3px 8px;
+        border-radius: 2px;
+    }
     .precio {
         font-family: 'Playfair Display', serif;
         font-size: 22px;
@@ -577,6 +590,11 @@
             { titulo: 'NOBRAND',      proveedor_ids: [4] },
             { titulo: 'SIXTY',        proveedor_ids: [3] }
         ];
+        // Proveedor que se muestra primero y con TODOS sus productos, aunque no
+        // tengan stock (los sin stock dicen "Stock a confirmar").
+        // La policy "catalogo productos" de supabase_auth.sql tiene que dejar
+        // leer sus productos sin stock, si no la API no los devuelve.
+        var PROVEEDOR_STOCK_A_CONFIRMAR = 'PALETAS SIXTY PADEL';
         var GENERO_ORDEN = { MUJER: 0, HOMBRE: 1, UNISEX: 2, ACCESORIOS: 3 };
         // Orden de los botones del filtro (los generos que no esten aca se agregan al final)
         var FILTRO_ORDEN = ['HOMBRE', 'MUJER', 'UNISEX', 'ACCESORIOS'];
@@ -615,6 +633,7 @@
             if (g.color)  detalles.push('color ' + g.color);
             var detalle = detalles.length ? ' (' + detalles.join(', ') + ')' : '';
             var msg = 'Hola! Quería consultar por este producto: ' + g.nombre + detalle + ' - ' + formatMoney(g.precio);
+            if (g.aConfirmar) msg += ' (stock a confirmar)';
             return 'https://wa.me/' + WHATSAPP_NUM + '?text=' + encodeURIComponent(msg);
         }
 
@@ -653,6 +672,7 @@
                   '<div class="card-body">' +
                     '<h3>' + escapeHtml(g.nombre) + '</h3>' +
                     '<div class="meta">' + badges.join('') + '</div>' +
+                    (g.aConfirmar ? '<span class="stock-confirmar">Stock a confirmar</span>' : '') +
                     '<div class="precio">' + formatMoney(g.precio) + '</div>' +
                     '<a class="btn-consultar" href="' + waUrl + '" target="_blank" rel="noopener">' + waIcon + 'Consultar</a>' +
                   '</div>' +
@@ -735,10 +755,14 @@
                 if (items.length === 0) return;
                 items.sort(sortGrupos);
                 var unidades = items.reduce(function(s,g){ return s+g.stock; }, 0);
+                var hayAConfirmar = items.some(function(g){ return g.aConfirmar; });
+                var stats = items.length + ' PRODUCTOS';
+                if (unidades > 0 || !hayAConfirmar) stats += ' &middot; ' + unidades + ' UNIDADES';
+                if (hayAConfirmar) stats += ' &middot; STOCK A CONFIRMAR';
                 html += '<section class="proveedor">' +
                     '<div class="proveedor-header">' +
                         '<h2>' + escapeHtml(sec.titulo) + '</h2>' +
-                        '<div class="prov-stats">' + items.length + ' PRODUCTOS &middot; ' + unidades + ' UNIDADES</div>' +
+                        '<div class="prov-stats">' + stats + '</div>' +
                     '</div>' +
                     '<div class="grid">' + items.map(renderCard).join('') + '</div>' +
                 '</section>';
@@ -842,10 +866,13 @@
 
         async function init(){
             try {
-                var [productos, proveedores] = await Promise.all([
-                    fetchJSON(SUPABASE_URL + '/rest/v1/productos?select=nombre,color,talle,genero,precio,stock,imagen_url,proveedor_id&stock=gt.0'),
-                    fetchJSON(SUPABASE_URL + '/rest/v1/proveedores?select=id,nombre')
-                ]);
+                function sinAcentos(s){ return norm(s).normalize('NFD').replace(/[\u0300-\u036f]/g, ''); }
+                var proveedores = await fetchJSON(SUPABASE_URL + '/rest/v1/proveedores?select=id,nombre');
+                var provConfirmar = proveedores.find(function(p){ return sinAcentos(p.nombre) === sinAcentos(PROVEEDOR_STOCK_A_CONFIRMAR); });
+                var filtroStock = provConfirmar
+                    ? '&or=(stock.gt.0,proveedor_id.eq.' + provConfirmar.id + ')'
+                    : '&stock=gt.0';
+                var productos = await fetchJSON(SUPABASE_URL + '/rest/v1/productos?select=nombre,color,talle,genero,precio,stock,imagen_url,proveedor_id' + filtroStock);
 
                 // Dedupe por (nombre, color, talle, genero, precio) - sumar stocks
                 var mapa = new Map();
@@ -860,10 +887,13 @@
                         });
                     }
                     var g = mapa.get(key);
-                    g.stock += (p.stock || 0);
+                    g.stock += Math.max(p.stock || 0, 0);
                     if (!g.imagen_url && p.imagen_url) g.imagen_url = p.imagen_url;
                 });
                 var grupos = Array.from(mapa.values());
+                grupos.forEach(function(g){
+                    g.aConfirmar = !!provConfirmar && g.proveedor_id === provConfirmar.id && g.stock <= 0;
+                });
 
                 document.getElementById('statProductos').textContent = grupos.length;
                 document.getElementById('statUnidades').textContent = grupos.reduce(function(s,g){ return s+g.stock; }, 0);
@@ -876,13 +906,14 @@
                     .map(function(p){ return { titulo: p.nombre, proveedor_ids: [p.id] }; });
                 var todas = SECCIONES.concat(extras);
 
-                // Forzar que COLECCION ARGENTINA aparezca ultima (sin importar acentos)
-                function sinAcentos(s){ return norm(s).normalize('NFD').replace(/[̀-ͯ]/g, ''); }
-                todas.sort(function(a, b){
-                    var aArg = sinAcentos(a.titulo) === 'COLECCION ARGENTINA' ? 1 : 0;
-                    var bArg = sinAcentos(b.titulo) === 'COLECCION ARGENTINA' ? 1 : 0;
-                    return aArg - bArg;
-                });
+                // Forzar el proveedor de "stock a confirmar" primero y
+                // COLECCION ARGENTINA ultima (sin importar acentos)
+                function pesoSeccion(sec){
+                    if (provConfirmar && sec.proveedor_ids.indexOf(provConfirmar.id) >= 0) return -1;
+                    if (sinAcentos(sec.titulo) === 'COLECCION ARGENTINA') return 1;
+                    return 0;
+                }
+                todas.sort(function(a, b){ return pesoSeccion(a) - pesoSeccion(b); });
 
                 grupos.forEach(function(g){ g.seccion = seccionDe(g, todas); });
                 GRUPOS = grupos;

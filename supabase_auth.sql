@@ -78,10 +78,15 @@ create policy "usuarios permitidos visitas" on visitas for select to authenticat
 revoke all on ventas, gastos from anon;
 
 -- Productos: solo lectura de los que tienen stock, y solo las columnas que usa el catálogo.
+-- Excepción: PALETAS SIXTY PADEL se muestra completo (los sin stock salen como
+-- "Stock a confirmar"), así que sus productos se leen aunque no tengan stock.
 revoke all on productos from anon;
 grant select (id, nombre, color, talle, genero, precio, stock, imagen_url, proveedor_id) on productos to anon;
 drop policy if exists "catalogo productos" on productos;
-create policy "catalogo productos" on productos for select to anon using (stock > 0);
+create policy "catalogo productos" on productos for select to anon using (
+  stock > 0
+  or proveedor_id in (select id from proveedores where nombre = 'PALETAS SIXTY PADEL')
+);
 
 -- Proveedores: solo id y nombre (para las secciones del catálogo).
 revoke all on proveedores from anon;
